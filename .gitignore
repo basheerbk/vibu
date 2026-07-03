@@ -1,0 +1,18 @@
+# Secrets / local config
+wifi_config.h
+vibu-app/.env
+
+# Node
+vibu-app/node_modules/
+
+# Arduino build
+build/
+*.elf
+*.bin
+*.map
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+*.swp
