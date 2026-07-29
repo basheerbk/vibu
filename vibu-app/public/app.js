@@ -19,6 +19,7 @@ const statusText = $("#statusText");
 const esp32Input = $("#esp32Url");
 const connectForm = $("#connectForm");
 const moodGrid = $("#moodGrid");
+const sceneGrid = $("#sceneGrid");
 const faceStage = $("#faceStage");
 const currentMood = $("#currentMood");
 const logEl = $("#log");
@@ -26,6 +27,7 @@ const toastEl = $("#toast");
 
 let pollTimer = null;
 let currentMoodName = "idle";
+let currentSceneName = "face";
 
 function formatTime(iso) {
   const d = new Date(iso);
@@ -52,6 +54,14 @@ function setMoodPreview(mood) {
   currentMood.textContent = mood;
   moodGrid.querySelectorAll(".btn.mood").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.mood === mood);
+  });
+}
+
+function setScenePreview(scene) {
+  if (!scene || scene === "unknown" || scene === "boot") return;
+  currentSceneName = scene;
+  sceneGrid.querySelectorAll(".btn.scene").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.scene === scene);
   });
 }
 
@@ -127,6 +137,7 @@ async function pingHealth() {
   $("#hWifi").textContent = data.wifi || "—";
   $("#hNtp").textContent = data.ntp || "—";
   $("#hTouch").textContent = data.mac_known ? "paired" : "waiting";
+  setScenePreview(data.scene);
   return data;
 }
 
@@ -138,6 +149,23 @@ async function sendMood(mood) {
       body: JSON.stringify({ mood }),
     });
     setMoodPreview(data.mood || mood);
+    await refreshLog();
+    setConnectionStatus("online", "online");
+  } catch (e) {
+    setConnectionStatus("offline", "error");
+    showToast(e.message);
+    await refreshLog();
+  }
+}
+
+async function sendScene(scene) {
+  setConnectionStatus("busy", "sending");
+  try {
+    const data = await api("/api/scene", {
+      method: "POST",
+      body: JSON.stringify({ scene }),
+    });
+    setScenePreview(data.scene || scene);
     await refreshLog();
     setConnectionStatus("online", "online");
   } catch (e) {
@@ -184,6 +212,11 @@ function buildMoodGrid() {
   });
 }
 
+sceneGrid.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-scene]");
+  if (btn) sendScene(btn.dataset.scene);
+});
+
 connectForm.addEventListener("submit", (e) => {
   e.preventDefault();
   connect();
@@ -200,6 +233,7 @@ $("#clearLog").addEventListener("click", () => {
 async function init() {
   buildMoodGrid();
   setMoodPreview("idle");
+  setScenePreview("face");
   setConnectionStatus("offline", "offline");
   await loadConfig();
 

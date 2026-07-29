@@ -48,6 +48,32 @@ body {
   gap: 1rem;
 }
 
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.nav-link {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-decoration: none;
+  color: var(--muted);
+  padding: 0.4rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel);
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.nav-link:hover {
+  color: var(--ink-bright);
+  border-color: var(--ink-dim);
+  background: rgba(162, 64, 0, 0.1);
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -317,6 +343,12 @@ input:focus {
   gap: 0.45rem;
 }
 
+.scene-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.45rem;
+}
+
 .event-row {
   display: flex;
   flex-wrap: wrap;
@@ -366,6 +398,21 @@ input:focus {
 
 .btn.mood:hover,
 .btn.mood.active {
+  color: var(--ink-bright);
+  border-color: var(--ink-dim);
+  background: rgba(162, 64, 0, 0.1);
+}
+
+.btn.scene {
+  background: var(--bg);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.7rem;
+}
+
+.btn.scene:hover,
+.btn.scene.active {
   color: var(--ink-bright);
   border-color: var(--ink-dim);
   background: rgba(162, 64, 0, 0.1);

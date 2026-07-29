@@ -66,7 +66,7 @@ touchApp.listen(TOUCH_PORT, "0.0.0.0", () => {
 
 // -------- web + API --------
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: "256kb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 app.get("/api/config", (_req, res) => {
@@ -121,6 +121,8 @@ app.post("/api/event", (req, res) => proxyPost("/event", req, res, "POST /event"
 app.post("/api/permission", (req, res) => proxyPost("/permission", req, res, "POST /permission"));
 app.post("/api/usage", (req, res) => proxyPost("/usage", req, res, "POST /usage"));
 app.post("/api/mood", (req, res) => proxyPost("/mood", req, res, `Mood → ${req.body?.mood || "?"}`));
+app.post("/api/scene", (req, res) => proxyPost("/scene", req, res, `Scene → ${req.body?.scene || "?"}`));
+app.post("/api/preview", (req, res) => proxyPost("/preview", req, res, "Live preview"));
 
 app.listen(WEB_PORT, "0.0.0.0", () => {
   console.log(`Vibu control UI   http://localhost:${WEB_PORT}`);

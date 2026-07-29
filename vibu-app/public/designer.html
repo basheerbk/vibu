@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vibu Designer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="designer.css" />
+</head>
+<body>
+  <div class="shell shell-wide">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo-dots" aria-hidden="true">
+          <span></span><span></span><span></span>
+          <span></span><span></span><span></span>
+        </div>
+        <div>
+          <h1>Vibu</h1>
+          <p class="tagline">dot-matrix designer</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <a class="nav-link" href="index.html">Control Panel</a>
+      </div>
+    </header>
+
+    <main class="designer-grid">
+      <!-- LEFT: setup + tools + editor -->
+      <section class="panel">
+        <div class="panel-head">
+          <span class="label">GRID</span>
+        </div>
+        <div class="setup-row">
+          <label class="field">
+            <span>Rows</span>
+            <input id="rowsInput" type="number" min="1" max="32" value="8" />
+          </label>
+          <label class="field">
+            <span>Cols</span>
+            <input id="colsInput" type="number" min="1" max="16" value="8" />
+          </label>
+          <button type="button" class="btn primary" id="resizeBtn">Resize</button>
+        </div>
+        <div class="preset-row">
+          <button type="button" class="btn ghost" data-preset="eye">Eye 8×8</button>
+          <button type="button" class="btn ghost" data-preset="font">Font/Clock 8×11</button>
+        </div>
+
+        <div class="panel-head spaced">
+          <span class="label">STOCK EMOTIONS</span>
+          <span class="mono muted" id="emotionActive">none</span>
+        </div>
+        <div class="emotion-grid" id="emotionGrid"></div>
+        <div class="emotion-meta">
+          <label class="toggle">
+            <input type="checkbox" id="blinkFrameToggle" checked />
+            <span>include blink frame</span>
+          </label>
+          <div class="tool-row" style="margin-top:0.45rem">
+            <button type="button" class="btn primary" id="saveEmotionBtn">Save emotion</button>
+            <button type="button" class="btn ghost" id="resetEmotionBtn">Reset stock</button>
+          </div>
+          <p class="hint" id="emotionHint">Pick an emotion to edit the firmware glyph. Happy/Angry use mirror for the right eye. Sleepy’s zzZ overlay stays in firmware.</p>
+        </div>
+
+        <div class="panel-head spaced">
+          <span class="label">TOOLS</span>
+        </div>
+        <div class="tool-row">
+          <button type="button" class="btn ghost" id="clearBtn">Clear</button>
+          <button type="button" class="btn ghost" id="invertBtn">Invert</button>
+          <button type="button" class="btn ghost" id="flipHBtn">Flip H</button>
+          <button type="button" class="btn ghost" id="flipVBtn">Flip V</button>
+        </div>
+        <label class="slider-field">
+          <span>Cell size <span class="mono muted" id="cellSizeLabel">24px</span></span>
+          <input id="cellSize" type="range" min="8" max="40" value="24" />
+        </label>
+
+        <div class="panel-head spaced">
+          <span class="label">PIXEL EDITOR</span>
+          <span class="mono muted" id="frameLabel">frame 1 / 1</span>
+        </div>
+        <div class="editor-wrap">
+          <canvas id="editorCanvas" width="192" height="192"></canvas>
+        </div>
+      </section>
+
+      <!-- RIGHT: preview + playback + export/save -->
+      <section class="panel">
+        <div class="panel-head">
+          <span class="label">DEVICE PREVIEW</span>
+          <div class="preview-toggles">
+            <label class="toggle">
+              <input type="checkbox" id="mirrorToggle" />
+              <span>mirror</span>
+            </label>
+            <label class="toggle">
+              <input type="checkbox" id="pairToggle" checked />
+              <span>eye pair</span>
+            </label>
+          </div>
+        </div>
+        <div class="preview-stage">
+          <div class="face-bezel preview-bezel">
+            <canvas id="previewCanvas" width="160" height="120"></canvas>
+          </div>
+        </div>
+        <div class="live-row">
+          <label class="toggle live-toggle">
+            <input type="checkbox" id="liveToggle" />
+            <span>Live on ESP32</span>
+          </label>
+          <span class="mono muted" id="liveStatus">off</span>
+          <button type="button" class="btn ghost" id="pushLiveBtn" title="Force push now">Push</button>
+        </div>
+        <p class="hint">Turn on Live to paint this design on the robot screen. Needs Control Panel ESP32 URL <em>and</em> firmware that includes POST /preview (re-flash if you see “/preview missing”).</p>
+
+        <div class="panel-head spaced">
+          <span class="label">PLAYBACK</span>
+        </div>
+        <div class="play-row">
+          <button type="button" class="btn primary" id="playBtn">Play</button>
+          <label class="field compact">
+            <span>FPS</span>
+            <input id="fpsInput" type="number" min="1" max="30" value="6" />
+          </label>
+          <label class="toggle">
+            <input type="checkbox" id="loopToggle" checked />
+            <span>loop</span>
+          </label>
+        </div>
+
+        <div class="panel-head spaced">
+          <span class="label">SAVE</span>
+        </div>
+        <div class="save-row">
+          <input id="designName" type="text" placeholder="happy_blink" spellcheck="false" />
+          <button type="button" class="btn primary" id="saveBtn">Save</button>
+        </div>
+        <div class="saved-list" id="savedList"></div>
+        <div class="tool-row">
+          <button type="button" class="btn ghost" id="exportAllBtn">Export all</button>
+          <button type="button" class="btn ghost" id="importBtn">Import</button>
+          <input type="file" id="importFile" accept="application/json,.json" hidden />
+        </div>
+
+        <div class="panel-head spaced">
+          <span class="label">EXPORT</span>
+        </div>
+        <div class="export-tabs">
+          <button type="button" class="btn ghost export-tab active" data-export="c">C array</button>
+          <button type="button" class="btn ghost export-tab" data-export="patch">All customs</button>
+          <button type="button" class="btn ghost export-tab" data-export="json">JSON</button>
+        </div>
+        <textarea id="exportOut" class="export-out" readonly spellcheck="false"></textarea>
+        <div class="tool-row">
+          <button type="button" class="btn primary" id="copyExportBtn">Copy</button>
+          <button type="button" class="btn ghost" id="downloadExportBtn">Download</button>
+        </div>
+      </section>
+
+      <!-- FULL WIDTH: timeline -->
+      <section class="panel timeline-panel">
+        <div class="panel-head">
+          <span class="label">TIMELINE</span>
+          <div class="tool-row compact">
+            <button type="button" class="btn ghost" id="addFrameBtn">+ blank</button>
+            <button type="button" class="btn ghost" id="dupFrameBtn">Duplicate</button>
+            <button type="button" class="btn ghost" id="delFrameBtn">Delete</button>
+            <button type="button" class="btn ghost" id="moveLeftBtn">←</button>
+            <button type="button" class="btn ghost" id="moveRightBtn">→</button>
+          </div>
+        </div>
+        <div class="timeline" id="timeline"></div>
+      </section>
+    </main>
+
+    <footer class="footer mono">
+      <span>MSB = left · rows = bytes · paste C into vibu_face.h</span>
+      <span>@truevibecoder · basheer.diy</span>
+    </footer>
+  </div>
+  <div class="toast" id="toast" hidden></div>
+  <script src="designer.js"></script>
+</body>
+</html>

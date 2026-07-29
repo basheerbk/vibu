@@ -21,18 +21,42 @@
 #define VIBU_MAC_PORT 19191
 #endif
 
-// XIAO ESP32S3 — D4 is free (display uses D0–D3, D8–D10). Wire touch to D4 + GND.
+// Capacitive touch module (TTP223): SIG→D6, VCC→3V3, GND→GND.
+// D4/D5 reserved for MPU-9250 I2C. Active HIGH by default.
 #ifndef VIBU_TOUCH_PIN
-#define VIBU_TOUCH_PIN D4
+#define VIBU_TOUCH_PIN D6
 #endif
 
 #ifndef VIBU_TOUCH_ACTIVE
-#define VIBU_TOUCH_ACTIVE LOW
+#define VIBU_TOUCH_ACTIVE HIGH
 #endif
 
-#define VIBU_TOUCH_DEBOUNCE_MS 250
+// Debounce filters electrical bounce; double-tap window must be longer than
+// debounce so two deliberate taps aren't merged into one press. Long-press
+// (hold-to-toggle clock/face) must be longer than the double-tap window so
+// a slow double-tap isn't mistaken for a hold.
+#define VIBU_TOUCH_DEBOUNCE_MS      120
+#define VIBU_TOUCH_DOUBLE_WINDOW_MS 450
+#define VIBU_TOUCH_LONGPRESS_MS     900
 
 typedef void (*VibuMoodCallback)(VibuState state);
+// Lets the bridge check "is the face still showing the mood I scheduled a
+// revert for?" before reverting — avoids clobbering a newer mood (e.g. a
+// shake that happened during a touch-triggered hold).
+typedef bool (*VibuStateMatchFn)(VibuState state);
+// Fired once when a touch is held past VIBU_TOUCH_LONGPRESS_MS — used to
+// toggle between the face and clock scenes.
+typedef void (*VibuLongPressCallback)();
+// Fired on POST /scene {"scene":"clock"|"face"} — lets the Mac app / web UI
+// switch scenes remotely, same idea as /mood for moods.
+typedef void (*VibuSceneCallback)(const String& name);
+// Lets /health report the scene actually showing right now (so the web UI
+// stays in sync even if the scene was changed by a touch long-press).
+typedef const char* (*VibuSceneNameFn)();
+// Fired on POST /preview — designer pushes glyph frames for live on-device
+// rendering. framesFlat = frameCount * rows consecutive row masks.
+typedef void (*VibuPreviewCallback)(uint8_t rows, uint8_t cols, uint8_t fps, bool mirror, bool pair,
+                                    const uint16_t* framesFlat, uint8_t frameCount);
 
 static WebServer g_server(VIBU_HTTP_PORT);
 
@@ -40,12 +64,23 @@ static IPAddress g_macIP;
 static bool g_macKnown = false;
 
 static VibuMoodCallback g_onMood = nullptr;
+static VibuStateMatchFn g_isCurrentState = nullptr;
+static VibuLongPressCallback g_onLongPress = nullptr;
+static VibuSceneCallback g_onScene = nullptr;
+static VibuSceneNameFn g_sceneName = nullptr;
+static VibuPreviewCallback g_onPreview = nullptr;
 static bool g_httpStarted = false;
 
-static int g_lastTouchLevel = HIGH;
+static int g_lastTouchLevel = (VIBU_TOUCH_ACTIVE == HIGH) ? LOW : HIGH;
 static uint32_t g_lastTouchMs = 0;
+static uint32_t g_touchPressAt = 0;
+static bool g_longPressFired = false;
 static uint32_t g_moodRevertAt = 0;
+static VibuState g_moodRevertFor = VIBU_IDLE;
 static bool g_moodRevertPending = false;
+
+static bool g_touchPendingSingle = false;
+static uint32_t g_touchPendingAt = 0;
 
 static const char* vibuStateName(VibuState s) {
   switch (s) {
@@ -90,6 +125,7 @@ static void vibuBridgeScheduleMood(VibuState state, uint32_t holdMs) {
   if (g_onMood) g_onMood(state);
   if (holdMs > 0 && state != VIBU_IDLE) {
     g_moodRevertAt = millis() + holdMs;
+    g_moodRevertFor = state;
     g_moodRevertPending = true;
   } else {
     g_moodRevertPending = false;
@@ -165,6 +201,188 @@ static void vibuBridgeHandleMood() {
   g_server.send(200, "application/json", resp);
 }
 
+static void vibuBridgeHandleScene() {
+  vibuBridgeRememberMac();
+  String body = vibuBridgeBody();
+  String name = body;
+  int k = body.indexOf("\"scene\"");
+  if (k >= 0) {
+    int c = body.indexOf(':', k);
+    int q1 = body.indexOf('"', c + 1);
+    int q2 = body.indexOf('"', q1 + 1);
+    if (q1 >= 0 && q2 >= 0) name = body.substring(q1 + 1, q2);
+  }
+  name.trim();
+  Serial.print(F("[scene] "));
+  Serial.println(name);
+  if (g_onScene) g_onScene(name);
+  g_server.send(200, "application/json", String("{\"ok\":true,\"scene\":\"") + name + "\"}");
+}
+
+static bool vibuBridgeJsonBool(const String& body, const char* key, bool defVal) {
+  String needle = String("\"") + key + "\"";
+  int k = body.indexOf(needle);
+  if (k < 0) return defVal;
+  int c = body.indexOf(':', k);
+  if (c < 0) return defVal;
+  int i = c + 1;
+  while (i < (int)body.length() && (body[i] == ' ' || body[i] == '\t')) i++;
+  if (body.startsWith("true", i)) return true;
+  if (body.startsWith("false", i)) return false;
+  return defVal;
+}
+
+static int vibuBridgeJsonInt(const String& body, const char* key, int defVal) {
+  String needle = String("\"") + key + "\"";
+  int k = body.indexOf(needle);
+  if (k < 0) return defVal;
+  int c = body.indexOf(':', k);
+  if (c < 0) return defVal;
+  int i = c + 1;
+  while (i < (int)body.length() && (body[i] == ' ' || body[i] == '\t')) i++;
+  return body.substring(i).toInt();
+}
+
+// Parse a flat JSON number array starting at '[' → out[]. Returns count or -1.
+static int vibuBridgeParseUintArray(const String& body, int openBracket, uint16_t* out, int maxN) {
+  if (openBracket < 0 || openBracket >= (int)body.length() || body[openBracket] != '[') return -1;
+  int i = openBracket + 1;
+  int n = 0;
+  while (i < (int)body.length() && n < maxN) {
+    while (i < (int)body.length() &&
+           (body[i] == ' ' || body[i] == '\n' || body[i] == '\r' || body[i] == '\t' || body[i] == ',')) {
+      i++;
+    }
+    if (i >= (int)body.length()) break;
+    if (body[i] == ']') break;
+    if (body[i] == '[') {
+      // Nested array — skip to matching ']' without consuming (frames of frames).
+      return -2;
+    }
+    // Hex 0xNN or decimal.
+    long val = 0;
+    if (i + 1 < (int)body.length() && body[i] == '0' && (body[i + 1] == 'x' || body[i + 1] == 'X')) {
+      i += 2;
+      while (i < (int)body.length()) {
+        char ch = body[i];
+        int d = -1;
+        if (ch >= '0' && ch <= '9') d = ch - '0';
+        else if (ch >= 'a' && ch <= 'f') d = 10 + ch - 'a';
+        else if (ch >= 'A' && ch <= 'F') d = 10 + ch - 'A';
+        if (d < 0) break;
+        val = (val << 4) | d;
+        i++;
+      }
+    } else {
+      bool neg = false;
+      if (body[i] == '-') { neg = true; i++; }
+      if (i >= (int)body.length() || body[i] < '0' || body[i] > '9') return -1;
+      while (i < (int)body.length() && body[i] >= '0' && body[i] <= '9') {
+        val = val * 10 + (body[i] - '0');
+        i++;
+      }
+      if (neg) val = -val;
+    }
+    out[n++] = (uint16_t)val;
+  }
+  return n;
+}
+
+static void vibuBridgeHandlePreview() {
+  vibuBridgeRememberMac();
+  String body = vibuBridgeBody();
+
+  int rows = vibuBridgeJsonInt(body, "rows", 8);
+  int cols = vibuBridgeJsonInt(body, "cols", 8);
+  int fps  = vibuBridgeJsonInt(body, "fps", 6);
+  bool mirror = vibuBridgeJsonBool(body, "mirror", false);
+  bool pair   = vibuBridgeJsonBool(body, "pair", true);
+  if (rows < 1) rows = 1;
+  if (cols < 1) cols = 1;
+  if (rows > VIBU_PREVIEW_MAX_ROWS) rows = VIBU_PREVIEW_MAX_ROWS;
+  if (cols > VIBU_PREVIEW_MAX_COLS) cols = VIBU_PREVIEW_MAX_COLS;
+  if (fps < 1) fps = 1;
+  if (fps > 30) fps = 30;
+
+  static uint16_t flat[VIBU_PREVIEW_MAX_FRAMES * VIBU_PREVIEW_MAX_ROWS];
+  int frameCount = 0;
+  int total = 0;
+
+  int framesKey = body.indexOf("\"frames\"");
+  int frameKey  = body.indexOf("\"frame\"");
+  int dataKey   = body.indexOf("\"data\"");
+
+  if (framesKey >= 0) {
+    int c = body.indexOf(':', framesKey);
+    int br = body.indexOf('[', c);
+    // Nested: [[...],[...]] — walk each inner array.
+    if (br >= 0 && br + 1 < (int)body.length() && body[br + 1] == '[') {
+      int i = br + 1;
+      while (i < (int)body.length() && frameCount < VIBU_PREVIEW_MAX_FRAMES) {
+        while (i < (int)body.length() && body[i] != '[' && body[i] != ']') i++;
+        if (i >= (int)body.length() || body[i] == ']') break;
+        int n = vibuBridgeParseUintArray(body, i, &flat[frameCount * rows], rows);
+        if (n < 0) break;
+        // Pad short frames.
+        for (int r = n; r < rows; r++) flat[frameCount * rows + r] = 0;
+        frameCount++;
+        // Advance past this inner array.
+        int depth = 0;
+        for (; i < (int)body.length(); i++) {
+          if (body[i] == '[') depth++;
+          else if (body[i] == ']') {
+            depth--;
+            if (depth == 0) { i++; break; }
+          }
+        }
+      }
+    } else if (br >= 0) {
+      // Flat list treated as one frame if length == rows, else packed frames.
+      int n = vibuBridgeParseUintArray(body, br, flat, VIBU_PREVIEW_MAX_FRAMES * VIBU_PREVIEW_MAX_ROWS);
+      if (n > 0) {
+        total = n;
+        frameCount = total / rows;
+        if (frameCount < 1) frameCount = 1;
+        if (frameCount > VIBU_PREVIEW_MAX_FRAMES) frameCount = VIBU_PREVIEW_MAX_FRAMES;
+      }
+    }
+  } else if (dataKey >= 0) {
+    int c = body.indexOf(':', dataKey);
+    int br = body.indexOf('[', c);
+    int n = vibuBridgeParseUintArray(body, br, flat, VIBU_PREVIEW_MAX_FRAMES * VIBU_PREVIEW_MAX_ROWS);
+    if (n > 0) {
+      frameCount = n / rows;
+      if (frameCount < 1) frameCount = 1;
+      if (frameCount > VIBU_PREVIEW_MAX_FRAMES) frameCount = VIBU_PREVIEW_MAX_FRAMES;
+    }
+  } else if (frameKey >= 0) {
+    int c = body.indexOf(':', frameKey);
+    int br = body.indexOf('[', c);
+    int n = vibuBridgeParseUintArray(body, br, flat, rows);
+    if (n > 0) {
+      for (int r = n; r < rows; r++) flat[r] = 0;
+      frameCount = 1;
+    }
+  }
+
+  if (frameCount < 1) {
+    g_server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing frame data\"}");
+    return;
+  }
+
+  Serial.print(F("[preview] "));
+  Serial.print(rows);
+  Serial.print('x');
+  Serial.print(cols);
+  Serial.print(F(" frames="));
+  Serial.print(frameCount);
+  Serial.print(F(" fps="));
+  Serial.println(fps);
+
+  if (g_onPreview) g_onPreview((uint8_t)rows, (uint8_t)cols, (uint8_t)fps, mirror, pair, flat, (uint8_t)frameCount);
+  g_server.send(200, "application/json", "{\"ok\":true,\"scene\":\"preview\"}");
+}
+
 static void vibuBridgeHandleHealth() {
   vibuBridgeRememberMac();
   String json = "{\"status\":\"ok\",\"device\":\"vibu\",\"wifi\":\"";
@@ -175,6 +393,8 @@ static void vibuBridgeHandleHealth() {
   json += g_macKnown ? "true" : "false";
   json += ",\"ntp\":\"";
   json += vibuTimeIsSynced() ? "synced" : "pending";
+  json += "\",\"scene\":\"";
+  json += g_sceneName ? g_sceneName() : "unknown";
   json += "\"}";
   g_server.send(200, "application/json", json);
 }
@@ -204,11 +424,57 @@ static void vibuBridgePollTouch() {
   bool pressed = (level == VIBU_TOUCH_ACTIVE);
   bool wasPressed = (g_lastTouchLevel == VIBU_TOUCH_ACTIVE);
 
+  // A pending single tap whose double-tap window has expired without a
+  // second press → resolve it as a plain Happy touch now.
+  if (g_touchPendingSingle && (now - g_touchPendingAt) > VIBU_TOUCH_DOUBLE_WINDOW_MS) {
+    g_touchPendingSingle = false;
+    Serial.println(F("[touch] single -> happy"));
+    vibuBridgeScheduleMood(VIBU_HAPPY, 1200);
+  }
+
+  // Still holding from an earlier press — check for a long-press once, and
+  // stop it from also resolving into a tap mood on release.
+  if (pressed && wasPressed && !g_longPressFired && g_touchPressAt != 0 &&
+      (now - g_touchPressAt) >= VIBU_TOUCH_LONGPRESS_MS) {
+    g_longPressFired = true;
+    g_touchPendingSingle = false;
+    Serial.println(F("[touch] long-press -> toggle scene"));
+    if (g_onLongPress) g_onLongPress();
+  }
+
   if (!wasPressed && pressed && (now - g_lastTouchMs) > VIBU_TOUCH_DEBOUNCE_MS) {
     g_lastTouchMs = now;
-    Serial.println(F("[touch] detected"));
-    vibuBridgeScheduleMood(VIBU_HAPPY, 1200);
+    g_touchPressAt = now;
+    g_longPressFired = false;
+    Serial.print(F("[touch] PRESS   gpio="));
+    Serial.print(VIBU_TOUCH_PIN);
+    Serial.print(F(" level="));
+    Serial.print(level);
+    Serial.print(F(" t="));
+    Serial.print(now);
+    Serial.println(F(" ms"));
     vibuBridgePostTouch();
+
+    if (g_touchPendingSingle && (now - g_touchPendingAt) <= VIBU_TOUCH_DOUBLE_WINDOW_MS) {
+      // Second press within the window → double-tap → Love.
+      g_touchPendingSingle = false;
+      Serial.println(F("[touch] double -> love"));
+      vibuBridgeScheduleMood(VIBU_LOVE, 2000);
+    } else {
+      // First press → wait to see if a second one follows.
+      g_touchPendingSingle = true;
+      g_touchPendingAt = now;
+    }
+  } else if (wasPressed && !pressed) {
+    Serial.print(F("[touch] RELEASE gpio="));
+    Serial.print(VIBU_TOUCH_PIN);
+    Serial.print(F(" level="));
+    Serial.print(level);
+    Serial.print(F(" t="));
+    Serial.print(now);
+    Serial.println(F(" ms"));
+    g_touchPressAt = 0;
+    g_longPressFired = false;
   }
   g_lastTouchLevel = level;
 #endif
@@ -218,6 +484,12 @@ static void vibuBridgePollMoodRevert() {
   if (!g_moodRevertPending) return;
   if ((int32_t)(millis() - g_moodRevertAt) < 0) return;
   g_moodRevertPending = false;
+  // Something else (e.g. a shake, or another mood) may have taken over
+  // since this hold was scheduled — don't stomp on it.
+  if (g_isCurrentState && !g_isCurrentState(g_moodRevertFor)) {
+    Serial.println(F("[mood] revert skipped (state changed)"));
+    return;
+  }
   if (g_onMood) g_onMood(VIBU_IDLE);
   Serial.println(F("[mood] revert idle"));
 }
@@ -227,14 +499,31 @@ static void vibuBridgeRegisterRoutes() {
   g_server.on("/permission", HTTP_POST, vibuBridgeHandlePermission);
   g_server.on("/usage", HTTP_POST, vibuBridgeHandleUsage);
   g_server.on("/mood", HTTP_POST, vibuBridgeHandleMood);
+  g_server.on("/scene", HTTP_POST, vibuBridgeHandleScene);
+  g_server.on("/preview", HTTP_POST, vibuBridgeHandlePreview);
   g_server.on("/health", HTTP_GET, vibuBridgeHandleHealth);
 }
 
-static void vibuBridgeBegin(VibuMoodCallback onMood) {
+static void vibuBridgeBegin(VibuMoodCallback onMood, VibuStateMatchFn isCurrentState = nullptr,
+                             VibuLongPressCallback onLongPress = nullptr, VibuSceneCallback onScene = nullptr,
+                             VibuSceneNameFn sceneName = nullptr, VibuPreviewCallback onPreview = nullptr) {
   g_onMood = onMood;
+  g_isCurrentState = isCurrentState;
+  g_onLongPress = onLongPress;
+  g_onScene = onScene;
+  g_sceneName = sceneName;
+  g_onPreview = onPreview;
 #if VIBU_TOUCH_PIN >= 0
-  pinMode(VIBU_TOUCH_PIN, INPUT_PULLUP);
+  // TTP223 drives HIGH on touch; pulldown keeps SIG quiet when unplugged.
+  // Button-to-GND: redefine VIBU_TOUCH_ACTIVE to LOW and use INPUT_PULLUP.
+  if (VIBU_TOUCH_ACTIVE == HIGH) {
+    pinMode(VIBU_TOUCH_PIN, INPUT_PULLDOWN);
+  } else {
+    pinMode(VIBU_TOUCH_PIN, INPUT_PULLUP);
+  }
   g_lastTouchLevel = digitalRead(VIBU_TOUCH_PIN);
+  Serial.print(F("Touch: pin D6, active "));
+  Serial.println(VIBU_TOUCH_ACTIVE == HIGH ? F("HIGH (TTP223)") : F("LOW (button)"));
 #endif
   vibuBridgeRegisterRoutes();
   // Do NOT call g_server.begin() here — wait until WiFi is connected.
@@ -246,15 +535,16 @@ static void vibuBridgeEnsureServer() {
   if (WiFi.status() != WL_CONNECTED) return;
   g_server.begin();
   g_httpStarted = true;
-  Serial.println(F("HTTP: POST /event | /permission | /usage | /mood  |  GET /health"));
+  Serial.println(F("HTTP: POST /event | /permission | /usage | /mood | /scene | /preview  |  GET /health"));
 }
 
 static void vibuBridgeService() {
   vibuBridgeEnsureServer();
-  if (!g_httpStarted) return;
-  g_server.handleClient();
+  // Touch works even before Wi-Fi / HTTP (local mood reaction).
   vibuBridgePollTouch();
   vibuBridgePollMoodRevert();
+  if (!g_httpStarted) return;
+  g_server.handleClient();
 }
 
 static bool vibuBridgeHttpReady() {

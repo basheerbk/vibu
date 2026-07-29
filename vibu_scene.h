@@ -6,6 +6,8 @@ enum VibuScene : uint8_t {
   VIBU_SCENE_BOOT = 0,
   VIBU_SCENE_FACE,
   VIBU_SCENE_MESSAGE,
+  VIBU_SCENE_CLOCK,
+  VIBU_SCENE_PREVIEW,
 };
 
 #ifndef VIBU_FONT_DEBUG
@@ -13,4 +15,4 @@ enum VibuScene : uint8_t {
 #endif
 
 // Stable baseline tag — see CHECKPOINT.md
-#define VIBU_CHECKPOINT "idle-face-v1"
+#define VIBU_CHECKPOINT "vibu-robot-v1"

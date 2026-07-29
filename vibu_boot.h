@@ -12,10 +12,10 @@
 #endif
 
 #ifndef VIBU_BOOT_AUDIO_ONLINE
-#define VIBU_BOOT_AUDIO_ONLINE 1
+#define VIBU_BOOT_AUDIO_ONLINE 0
 #endif
 #ifndef VIBU_BOOT_SERVO_ONLINE
-#define VIBU_BOOT_SERVO_ONLINE 1
+#define VIBU_BOOT_SERVO_ONLINE 0
 #endif
 
 static const int BOOT_TEXT_X      = 8;

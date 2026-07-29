@@ -46,6 +46,106 @@ static uint32_t g_timeServiceMs = 0;
 static uint32_t g_wifiBeginMs = 0;
 static bool g_wifiStarted = false;
 
+// Supervisory reconnect cadence. WiFi.setAutoReconnect(true) already retries
+// fast internally; calling WiFi.reconnect() too often on top of that races
+// the driver's own state machine and produces "sta is connecting, return
+// error" spam. This is just a slow-poll fallback.
+static const uint32_t VIBU_WIFI_RECONNECT_MS = 20000;
+static const uint32_t VIBU_WIFI_SCAN_COOLDOWN_MS = 30000;
+static uint32_t g_wifiFailCount = 0;
+static uint32_t g_lastScanMs = 0;
+
+// XIAO ESP32S3 (and every plain ESP32/S3) is 2.4GHz-only (802.11 b/g/n).
+// Networks named e.g. "<name> 5G" are frequently the 5GHz band of a
+// dual-band router — that band can never be joined by this hardware.
+static bool vibuWifiSsidLooksLike5GOnly(const char* ssid) {
+  String s(ssid);
+  s.toUpperCase();
+  return s.indexOf("5G") >= 0 && s.indexOf("2.4") < 0 && s.indexOf("24G") < 0;
+}
+
+static const char* vibuWifiDisconnectReasonName(uint8_t reason) {
+  // Subset of wifi_err_reason_t (esp_wifi_types.h) — numeric to avoid
+  // depending on a specific esp-idf header being reachable from Arduino.
+  switch (reason) {
+    case 2:   return "AUTH_EXPIRE";
+    case 3:   return "AUTH_LEAVE";
+    case 4:   return "ASSOC_EXPIRE";
+    case 5:   return "ASSOC_TOOMANY (router full)";
+    case 6:   return "NOT_AUTHED";
+    case 7:   return "NOT_ASSOCED";
+    case 8:   return "ASSOC_LEAVE";
+    case 15:  return "4WAY_HANDSHAKE_TIMEOUT (wrong password?)";
+    case 200: return "BEACON_TIMEOUT (out of range?)";
+    case 201: return "NO_AP_FOUND (SSID not visible — wrong name, wrong band, or out of range)";
+    case 202: return "AUTH_FAIL (wrong password?)";
+    case 203: return "ASSOC_FAIL";
+    case 204: return "HANDSHAKE_TIMEOUT";
+    default:  return "unknown";
+  }
+}
+
+static const char* vibuWifiEncName(wifi_auth_mode_t enc) {
+  switch (enc) {
+    case WIFI_AUTH_OPEN:            return "open";
+    case WIFI_AUTH_WEP:             return "WEP";
+    case WIFI_AUTH_WPA_PSK:         return "WPA";
+    case WIFI_AUTH_WPA2_PSK:        return "WPA2";
+    case WIFI_AUTH_WPA_WPA2_PSK:    return "WPA/WPA2";
+    case WIFI_AUTH_WPA3_PSK:        return "WPA3";
+    case WIFI_AUTH_WPA2_WPA3_PSK:   return "WPA2/WPA3";
+    default:                        return "enterprise/other";
+  }
+}
+
+// Blocking (~1-4s) — only called while already disconnected, so it doesn't
+// interrupt anything. Prints every 2.4GHz network this radio can actually
+// see, so a band/typo/range problem is provable instead of guessed.
+static void vibuWifiScanAndReport() {
+  Serial.println(F("[wifi] scanning for visible 2.4GHz networks..."));
+  int n = WiFi.scanNetworks(false, true);
+  if (n <= 0) {
+    Serial.println(F("[wifi] scan found 0 networks — check the ESP32 is in range of ANY 2.4GHz AP"));
+    WiFi.scanDelete();
+    return;
+  }
+  bool sawTargetSsid = false;
+  for (int i = 0; i < n; i++) {
+    String ssid = WiFi.SSID(i);
+    bool isTarget = ssid.equals(WIFI_SSID);
+    if (isTarget) sawTargetSsid = true;
+    Serial.print(F("  "));
+    Serial.print(isTarget ? F("-> ") : F("   "));
+    Serial.print(ssid);
+    Serial.print(F("  rssi="));
+    Serial.print(WiFi.RSSI(i));
+    Serial.print(F("dBm  ch="));
+    Serial.print(WiFi.channel(i));
+    Serial.print(F("  enc="));
+    Serial.println(vibuWifiEncName(WiFi.encryptionType(i)));
+  }
+  WiFi.scanDelete();
+  if (!sawTargetSsid) {
+    Serial.print(F("[wifi] target SSID \""));
+    Serial.print(WIFI_SSID);
+    Serial.println(F("\" was NOT seen on 2.4GHz. If this is a 5GHz-only"
+                      " network, this board cannot connect to it — look for"
+                      " a 2.4GHz SSID above (often the same name without"
+                      " \"5G\", or with \"2.4G\")."));
+  }
+}
+
+static void vibuWifiOnEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    g_wifiFailCount++;
+    Serial.print(F("[wifi] disconnected, reason="));
+    Serial.print(info.wifi_sta_disconnected.reason);
+    Serial.print(F(" ("));
+    Serial.print(vibuWifiDisconnectReasonName(info.wifi_sta_disconnected.reason));
+    Serial.println(F(")"));
+  }
+}
+
 static const char* vibuWifiBootStatus() {
   if (WiFi.isConnected()) return "CONNECTED";
   if (g_timeStatus == VIBU_TIME_WIFI_CONNECTING) return "CONNECTING";
@@ -69,6 +169,17 @@ static void vibuTimeBegin() {
   }
   g_wifiStarted = true;
 
+  if (vibuWifiSsidLooksLike5GOnly(WIFI_SSID)) {
+    Serial.print(F("[wifi] WARNING: SSID \""));
+    Serial.print(WIFI_SSID);
+    Serial.println(F("\" looks like a 5GHz band name. This board (ESP32-S3)"
+                      " only supports 2.4GHz Wi-Fi (802.11 b/g/n) and can"
+                      " NEVER join a 5GHz-only network. If your router"
+                      " broadcasts separate 2.4G/5G SSIDs, use the 2.4GHz"
+                      " one instead."));
+  }
+
+  WiFi.onEvent(vibuWifiOnEvent);
   WiFi.persistent(false);
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
@@ -80,6 +191,7 @@ static void vibuTimeBegin() {
   configTime(VIBU_GMT_OFFSET_SEC, VIBU_DAYLIGHT_OFFSET_SEC, VIBU_NTP_SERVER_1, VIBU_NTP_SERVER_2);
   g_timeStatus = VIBU_TIME_WIFI_CONNECTING;
   g_wifiBeginMs = millis();
+  g_wifiFailCount = 0;
 }
 
 static bool vibuTimeIsSynced() {
@@ -232,7 +344,17 @@ static void vibuTimeService() {
     if (g_timeStatus == VIBU_TIME_SYNCED) {
       g_timeStatus = VIBU_TIME_WIFI_CONNECTED;
     }
-    if (!WiFi.isConnected() && (now - g_wifiBeginMs) > 5000) {
+    if (!WiFi.isConnected() && (now - g_wifiBeginMs) > VIBU_WIFI_RECONNECT_MS) {
+      // Still stuck after a while — run a one-off scan (throttled) so the
+      // cause (band/typo/range/password) is visible in Serial, then nudge
+      // the stack. Not done every cycle to avoid fighting setAutoReconnect.
+      if (g_wifiFailCount > 0 && (now - g_lastScanMs) > VIBU_WIFI_SCAN_COOLDOWN_MS) {
+        g_lastScanMs = now;
+        vibuWifiScanAndReport();
+      }
+      Serial.print(F("[wifi] still not connected after "));
+      Serial.print((now - g_wifiBeginMs) / 1000);
+      Serial.println(F("s, retrying..."));
       WiFi.reconnect();
       g_wifiBeginMs = now;
     }

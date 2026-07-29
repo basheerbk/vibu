@@ -22,9 +22,12 @@
           <p class="tagline">developer desk buddy</p>
         </div>
       </div>
-      <div class="status-chip" id="statusChip">
-        <span class="status-dot" id="statusDot"></span>
-        <span id="statusText">offline</span>
+      <div class="topbar-right">
+        <a class="nav-link" href="designer.html">Designer</a>
+        <div class="status-chip" id="statusChip">
+          <span class="status-dot" id="statusDot"></span>
+          <span id="statusText">offline</span>
+        </div>
       </div>
     </header>
 
@@ -63,6 +66,14 @@
           <div><dt>NTP</dt><dd id="hNtp">—</dd></div>
           <div><dt>Touch</dt><dd id="hTouch">—</dd></div>
         </dl>
+
+        <div class="panel-head spaced">
+          <span class="label">SCENE</span>
+        </div>
+        <div class="scene-grid" id="sceneGrid">
+          <button type="button" class="btn scene" data-scene="face">face</button>
+          <button type="button" class="btn scene" data-scene="clock">clock</button>
+        </div>
 
         <div class="panel-head spaced">
           <span class="label">MOODS</span>
