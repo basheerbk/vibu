@@ -7,6 +7,8 @@
 #include "vibu_boot.h"
 #include "vibu_time.h"
 #include "vibu_imu.h"
+#include "vibu_gallery_image.h"
+#include "vibu_dino.h"
 
 // Touch on D6 (D4/D5 = MPU-9250 I2C). Must be before vibu_bridge.h
 #define VIBU_TOUCH_PIN    D6
@@ -61,12 +63,23 @@ static VibuState shakeActiveMood = VIBU_IDLE;
 
 bool isCurrentVibuState(VibuState s) { return s == currentState; }
 
+// Feeds the top-left HUD signal icon on the Face scene — cheap to compute,
+// the icon itself only repaints when the derived status actually changes.
+static uint8_t currentWifiIconStatus() {
+  if (vibuTimeIsSynced()) return VIBU_WIFI_SYNCED;
+  if (WiFi.isConnected()) return VIBU_WIFI_CONNECTED;
+  if (vibuTimeStatus() == VIBU_TIME_WIFI_CONNECTING) return VIBU_WIFI_CONNECTING;
+  return VIBU_WIFI_OFFLINE;
+}
+
 static const char* currentSceneName() {
   switch (currentScene) {
     case VIBU_SCENE_CLOCK:   return "clock";
     case VIBU_SCENE_FACE:    return "face";
     case VIBU_SCENE_BOOT:    return "boot";
     case VIBU_SCENE_PREVIEW: return "preview";
+    case VIBU_SCENE_GALLERY: return "gallery";
+    case VIBU_SCENE_DINO:    return "dino";
     default:                 return "unknown";
   }
 }
@@ -144,6 +157,27 @@ void beginPreviewScene() {
   vibuPreviewRenderDirect(tft, 0);
 }
 
+// Static "gallery" scene — a full-screen embedded artwork (currently the
+// Mona Lisa, see vibu_gallery_image.h) framed with the same HUD chrome as
+// the other scenes. Painted once; nothing needs to animate every frame.
+void beginGalleryScene() {
+  currentScene = VIBU_SCENE_GALLERY;
+  lastActivityMs = millis();
+  tft.drawRGBBitmap(0, 0, GALLERY_MONA_LISA, GALLERY_MONA_LISA_W, GALLERY_MONA_LISA_H);
+  vibuDrawHudChrome(tft);
+}
+
+// Ambient "Dino Runner" scene — an auto-playing T-Rex that runs and jumps
+// entirely on its own (see vibu_dino.h). No input is read from this scene.
+void beginDinoScene() {
+  currentScene = VIBU_SCENE_DINO;
+  stateStartFrame = frame;
+  frame = 0;
+  lastActivityMs = millis();
+  vibuDinoInvalidate();
+  vibuDinoRenderDirect(tft, 0);
+}
+
 void setVibuState(VibuState state) {
   if (state != currentState) {
     currentState = state;
@@ -167,24 +201,33 @@ static void onBridgeMood(VibuState state) {
   setVibuState(state);
 }
 
-// Hold-touch toggles face ↔ clock. From designer preview, returns to face.
+// Hold-touch cycles face -> clock -> gallery -> dino -> face. From designer
+// preview, returns straight to face.
 static void onBridgeLongPress() {
   if (currentScene == VIBU_SCENE_FACE) {
     beginClockScene();
   } else if (currentScene == VIBU_SCENE_CLOCK) {
+    beginGalleryScene();
+  } else if (currentScene == VIBU_SCENE_GALLERY) {
+    beginDinoScene();
+  } else if (currentScene == VIBU_SCENE_DINO) {
     beginFaceScene();
   } else if (currentScene == VIBU_SCENE_PREVIEW) {
     beginFaceScene();
   }
 }
 
-// POST /scene {"scene":"clock"|"face"} — same idea as /mood, for the Mac
-// app / web control panel.
+// POST /scene {"scene":"clock"|"face"|"gallery"|"dino"} — same idea as
+// /mood, for the Mac app / web control panel.
 static void onBridgeScene(const String& name) {
   if (name.equalsIgnoreCase("clock")) {
     if (currentScene != VIBU_SCENE_CLOCK) beginClockScene();
   } else if (name.equalsIgnoreCase("face")) {
     if (currentScene != VIBU_SCENE_FACE) beginFaceScene();
+  } else if (name.equalsIgnoreCase("gallery")) {
+    if (currentScene != VIBU_SCENE_GALLERY) beginGalleryScene();
+  } else if (name.equalsIgnoreCase("dino")) {
+    if (currentScene != VIBU_SCENE_DINO) beginDinoScene();
   } else if (name.equalsIgnoreCase("preview")) {
     if (currentScene != VIBU_SCENE_PREVIEW) beginPreviewScene();
   }
@@ -275,12 +318,16 @@ void loop() {
   vibuTimeService();
   vibuBridgeService();
   vibuImuService();
+  vibuFaceSetWifiStatus(currentWifiIconStatus());
 
   if (vibuBridgeHttpReady() && !ipAnnounced) {
     ipAnnounced = true;
     Serial.print(F("Vibu app URL: http://"));
-    Serial.println(WiFi.localIP());
-    Serial.println(F("Mac .env: MAIN_VITE_ESP32_URL=http://<ip-above>"));
+    Serial.print(WiFi.localIP());
+    Serial.print(':');
+    Serial.println(VIBU_HTTP_PORT);
+    Serial.print(F("Mac .env: MAIN_VITE_ESP32_URL=http://<ip-above>:"));
+    Serial.println(VIBU_HTTP_PORT);
   }
 
   // Shake-driven mood (surprised/angry) reverts on its own timer, but only
@@ -318,12 +365,28 @@ void loop() {
     const char* sub;
     computeClockDisplay(hhmm, sizeof(hhmm), &ampm, &sub);
     vibuClockRenderDirect(tft, hhmm, ampm, sub);
+    vibuBridgeDrawLog(tft);
     return;
   }
 
   if (currentScene == VIBU_SCENE_PREVIEW) {
     frame++;
     vibuPreviewRenderDirect(tft, frame - stateStartFrame);
+    vibuBridgeDrawLog(tft);
+    return;
+  }
+
+  if (currentScene == VIBU_SCENE_GALLERY) {
+    // Static artwork — painted once in beginGalleryScene(), nothing to
+    // redraw every tick (no flicker, no unnecessary SPI traffic).
+    vibuBridgeDrawLog(tft);
+    return;
+  }
+
+  if (currentScene == VIBU_SCENE_DINO) {
+    frame++;
+    vibuDinoRenderDirect(tft, frame - stateStartFrame);
+    vibuBridgeDrawLog(tft);
     return;
   }
 
@@ -337,4 +400,5 @@ void loop() {
   } else {
     pushFullFrame();
   }
+  vibuBridgeDrawLog(tft);
 }

@@ -1,0 +1,39 @@
+#pragma once
+
+#include <stdint.h>
+
+// Auto-generated 1-bit T-Rex-runner sprites (procedurally drawn, not
+// traced from any existing game's art) for the auto-playing Dino scene.
+// Each row is a bitmask, MSB = leftmost column. Do not hand-edit; see
+// the generator referenced in CHECKPOINT.md to regenerate.
+
+static const int DINO_RUN_A_W = 20;
+static const int DINO_RUN_A_H = 18;
+static const uint32_t DINO_RUN_A[18] = {
+  0x0003E, 0x0007B, 0x000FF, 0x000FF, 0x001F8, 0x07FFF, 0x07FE0, 0x0FFE0, 0xFFFE0, 0x7FFE0, 0x7FFC0, 0x33FC0, 0x00D80, 0x00DC0, 0x00D80, 0x00C00, 0x00C00, 0x00C00
+};
+
+static const int DINO_RUN_B_W = 20;
+static const int DINO_RUN_B_H = 18;
+static const uint32_t DINO_RUN_B[18] = {
+  0x0003E, 0x0007B, 0x000FF, 0x000FF, 0x001F8, 0x07FFF, 0x07FE0, 0x0FFE0, 0xFFFE0, 0x7FFE0, 0x7FFC0, 0x33FC0, 0x00D80, 0x00DC0, 0x00DC0, 0x001C0, 0x001C0, 0x00180
+};
+
+static const int DINO_JUMP_W = 20;
+static const int DINO_JUMP_H = 18;
+static const uint32_t DINO_JUMP[18] = {
+  0x0003E, 0x0007B, 0x000FF, 0x000FF, 0x001F8, 0x07FFF, 0x07FE0, 0x0FFE0, 0xFFFE0, 0x7FFE0, 0x7FFC0, 0x33FC0, 0x00D80, 0x00FC0, 0x00FC0, 0x00480, 0x00000, 0x00000
+};
+
+static const int CACTUS_SMALL_W = 8;
+static const int CACTUS_SMALL_H = 14;
+static const uint32_t CACTUS_SMALL[14] = {
+  0x00000, 0x0001C, 0x0001C, 0x0001F, 0x0007C, 0x0007C, 0x0001C, 0x0001C, 0x0001C, 0x0001C, 0x0001C, 0x0001C, 0x0001C, 0x0001C
+};
+
+static const int CACTUS_LARGE_W = 14;
+static const int CACTUS_LARGE_H = 16;
+static const uint32_t CACTUS_LARGE[16] = {
+  0x00000, 0x000E0, 0x000FC, 0x00EF8, 0x00EE0, 0x00EEE, 0x03EEE, 0x03EEE, 0x00EEE, 0x00EEE, 0x00EEE, 0x00EEE, 0x00EEE, 0x00EEE, 0x00EEE, 0x00EEE
+};
+

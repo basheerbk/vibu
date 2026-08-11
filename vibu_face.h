@@ -5,11 +5,11 @@
 #include "vibu_font.h"
 #include "vibu_scene.h"
 
-// -------- palette (inverted: orange field, black dots) --------
-#define VIBU_BG      0xA240
-#define VIBU_BG_SAD  0x8200
-#define VIBU_INK     ILI9341_BLACK
-#define VIBU_SOFT    0x3186
+// -------- palette (black field, amber-orange dots — CRT terminal style) --------
+#define VIBU_BG      ILI9341_BLACK
+#define VIBU_BG_SAD  0x0841  // near-black, faint gray tint — "dimmed" for Sad
+#define VIBU_INK     0xA240  // warm amber-orange, same hue as the old field color
+#define VIBU_SOFT    0x5120  // dim amber (~half brightness) — HUD chrome + dim states
 
 static uint16_t g_bg = VIBU_BG;
 
@@ -343,6 +343,106 @@ static void eraseSleepZzz(Adafruit_GFX &gfx, int eyeY) {
   gfx.fillRect(baseX - 4, baseY - 28, ZZZ_BOX_W, ZZZ_BOX_H, g_bg);
 }
 
+// -------- retro-futuristic HUD chrome (corner brackets + scanlines) --------
+// A viewfinder-style frame kept strictly inside the bezel margin so it
+// never overlaps the eyes, zzZ trail, or clock digits — drawn once per
+// background fill, not per animation frame, so it costs almost nothing.
+static const int HUD_MARGIN  = 6;
+static const int HUD_ARM_LEN = 12;
+static const int HUD_THICK   = 2;
+// Fixed faint amber glow for the scanline texture — independent of the
+// current mood background (darkening an already-black field would be
+// invisible, so this is a small fixed step up from black instead).
+static const uint16_t HUD_SCAN_COLOR = 0x2080;
+
+static void drawHudCorner(Adafruit_GFX &gfx, int x, int y, int dirX, int dirY, uint16_t c) {
+  const int hx = (dirX > 0) ? x : (x - HUD_ARM_LEN + HUD_THICK);
+  const int hy = (dirY > 0) ? y : (y - HUD_THICK);
+  gfx.fillRect(hx, hy, HUD_ARM_LEN, HUD_THICK, c);
+  const int vx = (dirX > 0) ? x : (x - HUD_THICK);
+  const int vy = (dirY > 0) ? y : (y - HUD_ARM_LEN + HUD_THICK);
+  gfx.fillRect(vx, vy, HUD_THICK, HUD_ARM_LEN, c);
+}
+
+// Four corner brackets + faint amber scanline bands along the top/bottom
+// edges — cassette-terminal framing that reads as "device chrome" rather
+// than part of Vibu's face.
+static void vibuDrawHudChrome(Adafruit_GFX &gfx) {
+  drawHudCorner(gfx, HUD_MARGIN,            HUD_MARGIN,            +1, +1, VIBU_SOFT);
+  drawHudCorner(gfx, SCREEN_W - HUD_MARGIN, HUD_MARGIN,            -1, +1, VIBU_SOFT);
+  drawHudCorner(gfx, HUD_MARGIN,            SCREEN_H - HUD_MARGIN, +1, -1, VIBU_SOFT);
+  drawHudCorner(gfx, SCREEN_W - HUD_MARGIN, SCREEN_H - HUD_MARGIN, -1, -1, VIBU_SOFT);
+
+  for (int y = 1; y < 10; y += 3) {
+    gfx.drawFastHLine(0, y, SCREEN_W, HUD_SCAN_COLOR);
+    gfx.drawFastHLine(0, SCREEN_H - 1 - y, SCREEN_W, HUD_SCAN_COLOR);
+  }
+}
+
+// -------- HUD: WiFi status icon (top-left, Face scene only) --------
+// Kept on the opposite side of the screen from the zzZ trail (which grows
+// up-right from the right eye) so the two never fight over the same pixels.
+enum VibuWifiIcon : uint8_t {
+  VIBU_WIFI_OFFLINE = 0,
+  VIBU_WIFI_CONNECTING,
+  VIBU_WIFI_CONNECTED,
+  VIBU_WIFI_SYNCED,
+};
+
+static const int WIFI_ICON_X   = BEZEL_MARGIN + 2;
+static const int WIFI_ICON_Y   = BEZEL_MARGIN + 8;
+static const int WIFI_BAR_W    = 4;
+static const int WIFI_BAR_GAP  = 3;
+static const int WIFI_BAR_MAXH = 12;
+static const int WIFI_ICON_W   = 3 * WIFI_BAR_W + 2 * WIFI_BAR_GAP;
+static const int WIFI_ICON_H   = WIFI_BAR_MAXH + 6;
+
+static uint8_t s_wifiStatus     = 255;  // 255 = unknown, nothing drawn yet
+static uint8_t s_wifiDrawnBlink = 255;
+
+// Called from the main sketch every loop() with the current connection
+// state; the actual (cheap, change-only) redraw happens in renderWifiIcon.
+inline void vibuFaceSetWifiStatus(uint8_t status) {
+  s_wifiStatus = status;
+}
+
+inline void vibuWifiIconInvalidate() {
+  s_wifiDrawnBlink = 255;
+}
+
+static void renderWifiIcon(Adafruit_GFX &gfx, uint32_t frame) {
+  if (s_wifiStatus == 255) return;
+  const bool connecting = (s_wifiStatus == VIBU_WIFI_CONNECTING);
+  const bool blinkOn    = !connecting || ((frame / 6) % 2) == 0;
+  const uint8_t blinkKey = (uint8_t)((s_wifiStatus << 1) | (blinkOn ? 1 : 0));
+  if (blinkKey == s_wifiDrawnBlink) return;
+  s_wifiDrawnBlink = blinkKey;
+
+  gfx.fillRect(WIFI_ICON_X - 2, WIFI_ICON_Y - 6, WIFI_ICON_W + 4, WIFI_ICON_H, g_bg);
+
+  if (s_wifiStatus == VIBU_WIFI_OFFLINE) {
+    // Dim "no signal" dash instead of bars.
+    gfx.fillRect(WIFI_ICON_X, WIFI_ICON_Y + WIFI_BAR_MAXH - 2, WIFI_ICON_W, 2, VIBU_SOFT);
+    return;
+  }
+
+  const int bars = connecting ? 1 : (s_wifiStatus == VIBU_WIFI_CONNECTED ? 2 : 3);
+  for (int i = 0; i < 3; i++) {
+    const int h = WIFI_BAR_MAXH * (i + 1) / 3;
+    const int x = WIFI_ICON_X + i * (WIFI_BAR_W + WIFI_BAR_GAP);
+    const int y = WIFI_ICON_Y + (WIFI_BAR_MAXH - h);
+    const bool active = i < bars;
+    uint16_t c = VIBU_SOFT;
+    if (active) c = (connecting && !blinkOn) ? VIBU_SOFT : VIBU_INK;
+    gfx.fillRect(x, y, WIFI_BAR_W, h, c);
+  }
+
+  if (s_wifiStatus == VIBU_WIFI_SYNCED) {
+    // Small sync tick above the bars — "locked on" to NTP.
+    gfx.fillRect(WIFI_ICON_X + WIFI_ICON_W / 2 - 1, WIFI_ICON_Y - 5, 2, 2, VIBU_INK);
+  }
+}
+
 // -------- typography (8×11 cell) --------
 
 #if VIBU_FONT_DEBUG
@@ -509,6 +609,7 @@ inline void vibuClockRenderDirect(Adafruit_GFX &gfx, const char* hhmm, const cha
     for (int i = 0; i < 5; i++) s_clockChars[i] = 0;
     s_clockSubInit  = false;
     s_clockAmPmInit = false;
+    vibuDrawHudChrome(gfx);
   }
 
   const int h = CLOCK_ROWS * CLOCK_PITCH;
@@ -560,6 +661,7 @@ inline void vibuFaceInvalidate() {
   s_tftBg        = 0xFFFF;
   s_eyesDrawn    = false;
   s_lastPat      = nullptr;
+  vibuWifiIconInvalidate();
 }
 
 // IMU / external look offset (pixels). Redraws only when value changes.
@@ -577,7 +679,12 @@ static void renderEyesFace(Adafruit_GFX &gfx, VibuState state, uint32_t localFra
     blinkClose  = 8;
   }
 
-  const bool blinking = localFrame > 0 && (localFrame % blinkPeriod) < blinkClose;
+  // Quick close-then-open "reconfiguring" blink whenever a mood/scene is
+  // freshly entered (localFrame resets to 0 on every transition) — reads
+  // as the eyes booting into the new expression instead of hard-cutting.
+  const bool transitionBlink = localFrame < 3;
+  const bool periodicBlink   = localFrame > 0 && (localFrame % blinkPeriod) < blinkClose;
+  const bool blinking = transitionBlink || periodicBlink;
   const uint8_t* open = eyeOpenPattern(state);
   // Curious: pulse zoom-in (OPEN) ↔ zoom-out.
   // Excited: pulse normal ring (OPEN) ↔ full “up”.
@@ -616,6 +723,7 @@ static void renderEyesFace(Adafruit_GFX &gfx, VibuState state, uint32_t localFra
       ox = (int)s_tiltOx;
       oy = (int)s_tiltOy;
       if (state == VIBU_THINKING) ox += 2;  // look aside
+      if (state == VIBU_IDLE) oy += triWave(localFrame, 200, 1);  // slow idle "breathing" drift
     }
   }
 
@@ -731,8 +839,11 @@ inline void vibuFaceRenderDirect(Adafruit_GFX &gfx, VibuState state, uint32_t fr
     gfx.fillScreen(g_bg);
     s_tftBg = g_bg;
     s_eyesDrawn = false;
+    vibuDrawHudChrome(gfx);
+    vibuWifiIconInvalidate();
   }
   renderFaceContent(gfx, state, frame, stateStartFrame, 0);
+  renderWifiIcon(gfx, frame);
 }
 
 inline bool vibuFaceUsesDirectRender(VibuState state) {

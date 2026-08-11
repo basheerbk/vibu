@@ -1,0 +1,102 @@
+﻿Board name:            XIAO_ESP32S3
+FQBN:                  esp32:esp32:XIAO_ESP32S3
+Board version:         3.3.10
+
+Package name:          esp32
+Package maintainer:    Espressif Systems
+Package URL:           https://espressif.github.io/arduino-esp32/package_esp32_index.json
+Package website:       https://github.com/espressif/arduino-esp32
+Package online help:   https://esp32.com
+
+Platform name:         esp32
+Platform category:     ESP32
+Platform architecture: esp32
+Platform URL:          https://github.com/espressif/arduino-esp32/releases/download/3.3.10/esp32-core-3.3.10.zip
+Platform file name:    esp32-core-3.3.10.zip
+Platform size (bytes): 46442310
+Platform checksum:     SHA-256:05cbb2cac185265b8b64f1dfa6982e4ae6d57db67f690a291f119a0b2b6aaab2
+
+Required tool: arduino:dfu-util                      0.11.0-arduino5
+Required tool: esp32:esp-rv32                        2601
+Required tool: esp32:esp-x32                         2601
+Required tool: esp32:esp32-libs                      3.3.10
+Required tool: esp32:esp32c3-libs                    3.3.10
+Required tool: esp32:esp32c5-libs                    3.3.10
+Required tool: esp32:esp32c6-libs                    3.3.10
+Required tool: esp32:esp32h2-libs                    3.3.10
+Required tool: esp32:esp32p4-libs                    3.3.10
+Required tool: esp32:esp32p4_es-libs                 3.3.10
+Required tool: esp32:esp32s2-libs                    3.3.10
+Required tool: esp32:esp32s3-libs                    3.3.10
+Required tool: esp32:esptool_py                      5.3.0
+Required tool: esp32:mklittlefs                      4.0.2-db0513a
+Required tool: esp32:mkspiffs                        0.2.3
+Required tool: esp32:openocd-esp32                   v0.12.0-esp32-20251215
+Required tool: esp32:riscv32-esp-elf-gdb             16.3_20250913
+Required tool: esp32:xtensa-esp-elf-gdb              16.3_20250913
+
+Option:        Upload Speed                                                 UploadSpeed
+               921600                                Γ£ö                      UploadSpeed=921600
+               115200                                                       UploadSpeed=115200
+               256000                                                       UploadSpeed=256000
+               230400                                                       UploadSpeed=230400
+               512000                                                       UploadSpeed=512000
+Option:        USB Mode                                                     USBMode
+               Hardware CDC and JTAG                 Γ£ö                      USBMode=hwcdc
+               USB-OTG (TinyUSB)                                            USBMode=default
+Option:        USB CDC On Boot                                              CDCOnBoot
+               Enabled                               Γ£ö                      CDCOnBoot=default
+               Disabled                                                     CDCOnBoot=cdc
+Option:        USB Firmware MSC On Boot                                     MSCOnBoot
+               Disabled                              Γ£ö                      MSCOnBoot=default
+               Enabled (Requires USB-OTG Mode)                              MSCOnBoot=msc
+Option:        USB DFU On Boot                                              DFUOnBoot
+               Disabled                              Γ£ö                      DFUOnBoot=default
+               Enabled (Requires USB-OTG Mode)                              DFUOnBoot=dfu
+Option:        Upload Mode                                                  UploadMode
+               UART0 / Hardware CDC                  Γ£ö                      UploadMode=default
+               USB-OTG CDC (TinyUSB)                                        UploadMode=cdc
+Option:        CPU Frequency                                                CPUFreq
+               240MHz (WiFi)                         Γ£ö                      CPUFreq=240
+               160MHz (WiFi)                                                CPUFreq=160
+               80MHz (WiFi)                                                 CPUFreq=80
+               40MHz                                                        CPUFreq=40
+               20MHz                                                        CPUFreq=20
+               10MHz                                                        CPUFreq=10
+Option:        Flash Mode                                                   FlashMode
+               QIO 80MHz                             Γ£ö                      FlashMode=qio
+               DIO 80MHz                                                    FlashMode=dio
+Option:        Flash Size                                                   FlashSize
+               8MB (64Mb)                            Γ£ö                      FlashSize=8M
+Option:        Partition Scheme                                             PartitionScheme
+               Default with spiffs (3MB APP/1.5MB SPIFFS) Γ£ö                      PartitionScheme=default_8MB
+               Maximum APP (7.9MB APP No OTA/No FS)                         PartitionScheme=max_app_8MB
+               TinyUF2 8MB (2MB APP/3.7MB FFAT)                             PartitionScheme=tinyuf2
+               TinyUF2 8MB No OTA (4MB APP/3.7MB FFAT)                        PartitionScheme=tinyuf2_noota
+Option:        Core Debug Level                                             DebugLevel
+               None                                  Γ£ö                      DebugLevel=none
+               Error                                                        DebugLevel=error
+               Warn                                                         DebugLevel=warn
+               Info                                                         DebugLevel=info
+               Debug                                                        DebugLevel=debug
+               Verbose                                                      DebugLevel=verbose
+Option:        PSRAM                                                        PSRAM
+               Disabled                              Γ£ö                      PSRAM=disabled
+               OPI PSRAM                                                    PSRAM=opi
+Option:        Arduino Runs On                                              LoopCore
+               Core 1                                Γ£ö                      LoopCore=1
+               Core 0                                                       LoopCore=0
+Option:        Events Run On                                                EventsCore
+               Core 1                                Γ£ö                      EventsCore=1
+               Core 0                                                       EventsCore=0
+Option:        Erase All Flash Before Sketch Upload                         EraseFlash
+               Disabled                              Γ£ö                      EraseFlash=none
+               Enabled                                                      EraseFlash=all
+Option:        JTAG Adapter                                                 JTAGAdapter
+               Disabled                              Γ£ö                      JTAGAdapter=default
+               Integrated USB JTAG                                          JTAGAdapter=builtin
+               FTDI Adapter                                                 JTAGAdapter=external
+               ESP USB Bridge                                               JTAGAdapter=bridge
+Programmers:   ID                                    Name
+               esptool                               Esptool
+

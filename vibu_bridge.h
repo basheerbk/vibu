@@ -2,23 +2,42 @@
 
 // Two-way bridge with the claude-nod Mac app (display + mood).
 //
-// Mac -> ESP32: POST /event, /permission, /usage, /mood  |  GET /health  (port 80)
+// Mac -> ESP32: POST /event, /permission, /usage, /mood  |  GET /health  (port 19191)
 // ESP32 -> Mac: touch -> POST http://<mac-ip>:19191/touch
 //
-// Mac .env: MAIN_VITE_ESP32_URL=http://<printed-ip>
+// Discovery: broadcasts a UDP beacon every 5s to the subnet broadcast
+// address on port 19192 — the real app's actual discovery listener port
+// (src/main/discovery.ts), NOT the same as VIBU_HTTP_PORT/VIBU_MAC_PORT
+// (19191, a separate TCP concern). Same wire format as the claude-nod
+// button module, so the Mac app finds Vibu automatically — no more
+// hand-editing MAIN_VITE_ESP32_URL after every reboot/reconnect.
+// "svc":"vibu" (vs. "claude-nod") lets the Mac app tell the two device
+// kinds apart on the same discovery port.
+//   {"svc":"vibu","id":"<mac>","name":"vibu-XXXX","ip":"...","port":19191}
 
 #include <WiFi.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
+#include <WiFiUdp.h>
 #include "vibu_face.h"
 #include "vibu_time.h"
 
 #ifndef VIBU_HTTP_PORT
-#define VIBU_HTTP_PORT 80
+#define VIBU_HTTP_PORT 19191
 #endif
 
 #ifndef VIBU_MAC_PORT
 #define VIBU_MAC_PORT 19191
+#endif
+
+// Must match the real app's discovery listener (src/main/discovery.ts),
+// which is 19192 — separate from VIBU_HTTP_PORT/VIBU_MAC_PORT (19191).
+#ifndef VIBU_DISCOVERY_PORT
+#define VIBU_DISCOVERY_PORT 19192
+#endif
+
+#ifndef VIBU_BEACON_MS
+#define VIBU_BEACON_MS 5000
 #endif
 
 // Capacitive touch module (TTP223): SIG→D6, VCC→3V3, GND→GND.
@@ -59,9 +78,15 @@ typedef void (*VibuPreviewCallback)(uint8_t rows, uint8_t cols, uint8_t fps, boo
                                     const uint16_t* framesFlat, uint8_t frameCount);
 
 static WebServer g_server(VIBU_HTTP_PORT);
+static WiFiUDP g_discoveryUdp;
 
 static IPAddress g_macIP;
 static bool g_macKnown = false;
+
+static String g_deviceId;
+static String g_deviceName;
+static bool g_discoveryStarted = false;
+static uint32_t g_lastBeaconMs = 0;
 
 static VibuMoodCallback g_onMood = nullptr;
 static VibuStateMatchFn g_isCurrentState = nullptr;
@@ -121,6 +146,51 @@ static void vibuBridgeRememberMac() {
   }
 }
 
+// Derives a stable id/name from the MAC once, mirroring the claude-nod
+// module's "nod-XXXX" convention ("vibu-XXXX" here).
+static void vibuBridgeEnsureIdentity() {
+  if (g_deviceId.length() > 0) return;
+  g_deviceId = WiFi.macAddress();
+  String suffix = g_deviceId.substring(12);
+  suffix.replace(":", "");
+  g_deviceName = "vibu-" + suffix;
+}
+
+static uint32_t g_beaconCount = 0;
+
+// Sends one beacon packet to `dest` and logs the outcome. Split out so
+// vibuBridgeSendBeacon() can fire it at both the subnet-directed broadcast
+// and the global limited-broadcast address — some network/driver
+// combinations honor one but not the other, so hitting both maximizes the
+// odds the finder app actually sees it.
+static void vibuBridgeSendBeaconTo(IPAddress dest, const String& msg) {
+  g_discoveryUdp.beginPacket(dest, VIBU_DISCOVERY_PORT);
+  size_t sent = g_discoveryUdp.print(msg);
+  bool ok = g_discoveryUdp.endPacket() != 0;
+  g_beaconCount++;
+
+  Serial.print(F("[beacon] #"));
+  Serial.print(g_beaconCount);
+  Serial.print(F(" -> "));
+  Serial.print(dest);
+  Serial.print(':');
+  Serial.print(VIBU_DISCOVERY_PORT);
+  Serial.print(ok ? F(" sent ") : F(" FAILED "));
+  Serial.print(sent);
+  Serial.print(F("B  "));
+  Serial.println(msg);
+}
+
+static void vibuBridgeSendBeacon() {
+  vibuBridgeEnsureIdentity();
+  String msg = "{\"svc\":\"vibu\",\"id\":\"" + g_deviceId +
+               "\",\"name\":\"" + g_deviceName +
+               "\",\"ip\":\"" + WiFi.localIP().toString() +
+               "\",\"port\":" + String(VIBU_HTTP_PORT) + "}";
+  vibuBridgeSendBeaconTo(WiFi.broadcastIP(), msg);
+  vibuBridgeSendBeaconTo(IPAddress(255, 255, 255, 255), msg);
+}
+
 static void vibuBridgeScheduleMood(VibuState state, uint32_t holdMs) {
   if (g_onMood) g_onMood(state);
   if (holdMs > 0 && state != VIBU_IDLE) {
@@ -157,12 +227,52 @@ static String vibuBridgeExtractMood(const String& body) {
   return body.substring(q1 + 1, q2);
 }
 
+// -------- on-screen request/code log (bottom strip) --------
+// Mirrors the Serial [event]/[permission]/... logs onto the physical
+// display — one line showing the endpoint that was just hit and the
+// mood/scene "code" it produced. Handy when there's no serial monitor
+// attached. Drawn by the main sketch every frame tick, after whatever the
+// active scene painted, so it survives full-screen scene repaints.
+static char g_logLine[24] = "";
+
+static void vibuBridgeUpper(const char* s, char* out, size_t outN) {
+  size_t i = 0;
+  for (; s[i] && i < outN - 1; i++) {
+    char c = s[i];
+    out[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+  }
+  out[i] = 0;
+}
+
+// Font only has A-Z/a-z/0-9 glyphs (no punctuation) — a plain space between
+// tag and code reads as a blank gap, which doubles as a clean separator.
+static void vibuBridgeSetLog(const char* endpointTag, const char* code) {
+  char codeUp[14];
+  vibuBridgeUpper(code, codeUp, sizeof(codeUp));
+  snprintf(g_logLine, sizeof(g_logLine), "%s %s", endpointTag, codeUp);
+}
+
+static const int VIBU_LOG_Y      = SCREEN_H - 24;
+static const int VIBU_LOG_PITCH  = 2;
+static const int VIBU_LOG_DOT    = 1;
+static const int VIBU_LOG_BAND_H = 26;
+
+// Called from the main sketch's loop() after each scene's own render, once
+// per frame tick — cheap (one thin strip) and guarantees the log survives
+// any full-screen repaint the active scene just did.
+static void vibuBridgeDrawLog(Adafruit_GFX &gfx) {
+  if (!g_logLine[0]) return;
+  gfx.fillRect(0, VIBU_LOG_Y - VIBU_LOG_BAND_H / 2, SCREEN_W, VIBU_LOG_BAND_H, g_bg);
+  drawTinyText(gfx, CX, VIBU_LOG_Y, g_logLine, VIBU_LOG_PITCH, VIBU_LOG_DOT, VIBU_INK);
+}
+
 static void vibuBridgeHandleEvent() {
   vibuBridgeRememberMac();
   String body = vibuBridgeBody();
   Serial.print(F("[event] "));
   Serial.println(body);
   vibuBridgeScheduleMood(VIBU_THINKING, 2500);
+  vibuBridgeSetLog("EVENT", vibuStateName(VIBU_THINKING));
   g_server.send(200, "application/json", "{\"ok\":true,\"mood\":\"thinking\"}");
 }
 
@@ -173,6 +283,7 @@ static void vibuBridgeHandlePermission() {
   Serial.print(F("[permission] "));
   Serial.println(tool.length() ? tool : body);
   vibuBridgeScheduleMood(VIBU_CURIOUS, 4000);
+  vibuBridgeSetLog("PERM", vibuStateName(VIBU_CURIOUS));
   g_server.send(200, "application/json", "{\"ok\":true,\"mood\":\"curious\"}");
 }
 
@@ -182,6 +293,7 @@ static void vibuBridgeHandleUsage() {
   Serial.print(F("[usage] "));
   Serial.println(body);
   vibuBridgeScheduleMood(VIBU_EXCITED, 1800);
+  vibuBridgeSetLog("USAGE", vibuStateName(VIBU_EXCITED));
   g_server.send(200, "application/json", "{\"ok\":true,\"mood\":\"excited\"}");
 }
 
@@ -197,6 +309,7 @@ static void vibuBridgeHandleMood() {
   Serial.print(F("[mood] "));
   Serial.println(vibuStateName(state));
   vibuBridgeScheduleMood(state, state == VIBU_IDLE ? 0 : 0);
+  vibuBridgeSetLog("MOOD", vibuStateName(state));
   String resp = String("{\"ok\":true,\"mood\":\"") + vibuStateName(state) + "\"}";
   g_server.send(200, "application/json", resp);
 }
@@ -216,6 +329,7 @@ static void vibuBridgeHandleScene() {
   Serial.print(F("[scene] "));
   Serial.println(name);
   if (g_onScene) g_onScene(name);
+  vibuBridgeSetLog("SCENE", name.c_str());
   g_server.send(200, "application/json", String("{\"ok\":true,\"scene\":\"") + name + "\"}");
 }
 
@@ -380,12 +494,73 @@ static void vibuBridgeHandlePreview() {
   Serial.println(fps);
 
   if (g_onPreview) g_onPreview((uint8_t)rows, (uint8_t)cols, (uint8_t)fps, mirror, pair, flat, (uint8_t)frameCount);
+  char dims[14];
+  snprintf(dims, sizeof(dims), "%dx%dx%d", rows, cols, frameCount);
+  vibuBridgeSetLog("PREVIEW", dims);
   g_server.send(200, "application/json", "{\"ok\":true,\"scene\":\"preview\"}");
+}
+
+// GET / — there's no companion web app anymore (the Designer/control panel
+// was removed), so hitting the bare device URL in a browser used to 404.
+// This gives a minimal built-in status page instead, self-refreshing so it
+// doubles as a lightweight "is it alive" dashboard with zero setup.
+static void vibuBridgeHandleRoot() {
+  vibuBridgeRememberMac();
+  vibuBridgeEnsureIdentity();
+  uint32_t upSec = millis() / 1000;
+  uint32_t upMin = upSec / 60;
+  String html;
+  html.reserve(1024);
+  html += F("<!DOCTYPE html><html><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<meta http-equiv='refresh' content='5'>"
+            "<title>");
+  html += g_deviceName;
+  html += F("</title><style>"
+            "body{background:#000;color:#e08a2e;font-family:ui-monospace,Consolas,monospace;"
+            "padding:24px;font-size:15px}"
+            "h1{color:#ff9d3d;letter-spacing:2px;font-size:20px;margin:0 0 12px}"
+            "table{border-collapse:collapse}"
+            "td{padding:3px 10px 3px 0;vertical-align:top}"
+            "td.k{color:#a5602a;white-space:nowrap}"
+            "a{color:#ff9d3d}"
+            "</style></head><body>"
+            "<h1>&#9679; ");
+  html += g_deviceName;
+  html += F("</h1><table>"
+            "<tr><td class='k'>status</td><td>online</td></tr>"
+            "<tr><td class='k'>id</td><td>");
+  html += g_deviceId;
+  html += F("</td></tr><tr><td class='k'>ip</td><td>");
+  html += WiFi.localIP().toString();
+  html += F(":");
+  html += String(VIBU_HTTP_PORT);
+  html += F("</td></tr><tr><td class='k'>scene</td><td>");
+  html += g_sceneName ? g_sceneName() : "unknown";
+  html += F("</td></tr><tr><td class='k'>wifi</td><td>");
+  html += WiFi.isConnected() ? F("connected") : F("disconnected");
+  html += F("</td></tr><tr><td class='k'>ntp</td><td>");
+  html += vibuTimeIsSynced() ? F("synced") : F("pending");
+  html += F("</td></tr><tr><td class='k'>uptime</td><td>");
+  html += String(upMin);
+  html += F("m ");
+  html += String(upSec % 60);
+  html += F("s</td></tr><tr><td class='k'>beacons sent</td><td>");
+  html += String(g_beaconCount);
+  html += F("</td></tr></table>"
+            "<p><a href='/health'>/health</a> (JSON)</p>"
+            "</body></html>");
+  g_server.send(200, "text/html", html);
 }
 
 static void vibuBridgeHandleHealth() {
   vibuBridgeRememberMac();
-  String json = "{\"status\":\"ok\",\"device\":\"vibu\",\"wifi\":\"";
+  vibuBridgeEnsureIdentity();
+  String json = "{\"status\":\"ok\",\"device\":\"vibu\",\"id\":\"";
+  json += g_deviceId;
+  json += "\",\"name\":\"";
+  json += g_deviceName;
+  json += "\",\"wifi\":\"";
   json += WiFi.isConnected() ? "connected" : "disconnected";
   json += "\",\"ip\":\"";
   json += WiFi.localIP().toString();
@@ -495,6 +670,7 @@ static void vibuBridgePollMoodRevert() {
 }
 
 static void vibuBridgeRegisterRoutes() {
+  g_server.on("/", HTTP_GET, vibuBridgeHandleRoot);
   g_server.on("/event", HTTP_POST, vibuBridgeHandleEvent);
   g_server.on("/permission", HTTP_POST, vibuBridgeHandlePermission);
   g_server.on("/usage", HTTP_POST, vibuBridgeHandleUsage);
@@ -535,11 +711,36 @@ static void vibuBridgeEnsureServer() {
   if (WiFi.status() != WL_CONNECTED) return;
   g_server.begin();
   g_httpStarted = true;
-  Serial.println(F("HTTP: POST /event | /permission | /usage | /mood | /scene | /preview  |  GET /health"));
+  Serial.println(F("HTTP: GET / (status page) | /health  |  POST /event | /permission | /usage | /mood | /scene | /preview"));
+}
+
+// Starts the discovery beacon once Wi-Fi is up, then keeps it alive on its
+// own timer — independent of vibuBridgeEnsureServer() so a beacon still
+// goes out even if the HTTP server somehow failed to start.
+static void vibuBridgeEnsureDiscovery() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!g_discoveryStarted) {
+    vibuBridgeEnsureIdentity();
+    g_discoveryStarted = true;
+    Serial.print(F("[discovery] broadcasting as "));
+    Serial.print(g_deviceName);
+    Serial.print(F(" (id="));
+    Serial.print(g_deviceId);
+    Serial.println(F(") every 5s"));
+    vibuBridgeSendBeacon();
+    g_lastBeaconMs = millis();
+    return;
+  }
+  uint32_t now = millis();
+  if (now - g_lastBeaconMs >= VIBU_BEACON_MS) {
+    g_lastBeaconMs = now;
+    vibuBridgeSendBeacon();
+  }
 }
 
 static void vibuBridgeService() {
   vibuBridgeEnsureServer();
+  vibuBridgeEnsureDiscovery();
   // Touch works even before Wi-Fi / HTTP (local mood reaction).
   vibuBridgePollTouch();
   vibuBridgePollMoodRevert();
